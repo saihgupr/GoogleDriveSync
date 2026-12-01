@@ -499,7 +499,7 @@ actor RcloneWrapper {
                 error: nil
             )
         } else {
-            throw RcloneError.syncFailed(result.stderr)
+            throw RcloneError.syncFailed(RcloneWrapper.cleanErrorMessage(result.stderr))
         }
     }
     
@@ -540,7 +540,7 @@ actor RcloneWrapper {
                 error: nil
             )
         } else {
-            throw RcloneError.syncFailed(result.stderr)
+            throw RcloneError.syncFailed(RcloneWrapper.cleanErrorMessage(result.stderr))
         }
     }
     
@@ -608,9 +608,9 @@ actor RcloneWrapper {
         let duration = Date().timeIntervalSince(startTime)
 
         guard result.isSuccess else {
-            let errorMessage = result.stderr.isEmpty
-                ? result.stdout
-                : result.stderr
+            let errorMessage = RcloneWrapper.cleanErrorMessage(
+                result.stderr.isEmpty ? result.stdout : result.stderr
+            )
 
             if result.exitCode == 7 {
                 throw RcloneError.bisyncNeedsResync(errorMessage)
@@ -691,7 +691,16 @@ actor RcloneWrapper {
                 return line
             }
             .filter { !$0.isEmpty && !$0.hasPrefix("Config file") && !$0.hasPrefix("Make sure your Redirect URL") }
-        var message = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        // A failing sync can print hundreds of per-file errors. Surface the
+        // first permission error instead of burying it in a truncated wall.
+        let permissionLines = lines.filter { line in
+            let l = line.lowercased()
+            return l.contains("operation not permitted")
+                || l.contains("permission denied")
+                || l.contains("read-only file system")
+        }
+        var message = (permissionLines.first ?? lines.joined(separator: " "))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if message.isEmpty { message = "rclone exited with an error but printed nothing." }
         if message.count > 500 { message = String(message.prefix(500)) + "…" }
         
@@ -706,6 +715,8 @@ actor RcloneWrapper {
             message += "\n\nHint: enable the Google Drive API for your project in the Google Cloud Console."
         } else if lower.contains("address already in use") {
             message += "\n\nHint: another rclone sign-in is still waiting on port 53682. Quit it (or run `pkill -f 'rclone authorize'`) and try again."
+        } else if lower.contains("operation not permitted") || lower.contains("permission denied") {
+            message += "\n\nHint: macOS blocked access to this folder. Add GoogleDriveSync (and rclone) under System Settings → Privacy & Security → Full Disk Access, then run the sync again."
         }
         return message
     }
