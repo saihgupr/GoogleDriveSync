@@ -451,6 +451,10 @@ struct FolderRowView: View {
                 Image(systemName: "exclamationmark.circle.fill")
                     .foregroundStyle(.red)
                     .help(folder.lastError ?? "Sync failed")
+            case .waitingForDrive:
+                Image(systemName: "clock.circle")
+                    .foregroundStyle(.secondary)
+                    .help("Waiting for drive")
             }
         }
         .frame(width: 16)

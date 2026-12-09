@@ -33,6 +33,9 @@ enum SyncStatus: String, Codable {
     case syncing
     case success
     case error
+    /// Configured volume is not mounted right now (#17). Not a failure:
+    /// it is excluded from error counts and notifications.
+    case waitingForDrive
 }
 
 struct SyncFolder: Identifiable, Codable, Equatable {

@@ -424,8 +424,20 @@ class SyncManager: ObservableObject {
             let syncMode = folders[index].syncMode
             let bisyncState = folders[index].bisyncState
 
-            // Resolve the actual local path (handling Volume-1 issues)
-            let resolvedPath = resolveLocalPath(localPath)
+            // Resolve the actual local path (handling Volume-1 issues).
+            // A disconnected volume is a waiting state, not a failure
+            // (#17): skip this folder and keep syncing the rest.
+            let resolvedPath: String
+            switch resolveLocalPathDetailed(localPath) {
+            case .ready(let path):
+                resolvedPath = path
+            case .waitingForDrive:
+                folders[index].lastSyncStatus = .waitingForDrive
+                folders[index].lastError = nil
+                continue
+            case .missing:
+                resolvedPath = localPath
+            }
 
             do {
                 let result: SyncResult
@@ -574,8 +586,24 @@ class SyncManager: ObservableObject {
         let syncMode = folders[index].syncMode
         let bisyncState = folders[index].bisyncState
 
-        // Resolve the actual local path (handling Volume-1 issues)
-        let resolvedPath = resolveLocalPath(localPath)
+        // Resolve the actual local path (handling Volume-1 issues).
+        // A disconnected volume is a waiting state, not a failure (#17).
+        let resolvedPath: String
+        switch resolveLocalPathDetailed(localPath) {
+        case .ready(let path):
+            resolvedPath = path
+        case .waitingForDrive:
+            folders[index].lastSyncStatus = .waitingForDrive
+            folders[index].lastError = nil
+            currentSyncFolder = nil
+            syncProgress = ""
+            syncProgressPercent = nil
+            isSyncing = false
+            saveFolders()
+            return
+        case .missing:
+            resolvedPath = localPath
+        }
         
         do {
             let result: SyncResult
@@ -678,57 +706,77 @@ class SyncManager: ObservableObject {
         saveFolders()
     }
     
-    /// Resolve correct path for Volumes that might have a suffix (e.g. /Volumes/Name-1)
-    private func resolveLocalPath(_ path: String) -> String {
+    private enum LocalPathResolution {
+        case ready(String)
+        case waitingForDrive
+        case missing
+    }
+
+    /// Resolve the correct path for a volume that might have a suffix
+    /// (e.g. /Volumes/Name-1). A configured path whose volume is not
+    /// mounted at all reports `.waitingForDrive` (#17) so callers can
+    /// skip it without counting a failure. A mounted volume with a
+    /// missing subfolder reports `.missing` and syncs (and fails) as
+    /// before, so real configuration errors still surface.
+    private func resolveLocalPathDetailed(_ path: String) -> LocalPathResolution {
         // If path exists as is, use it
         if FileManager.default.fileExists(atPath: path) {
-            return path
+            return .ready(path)
         }
-        
+
         // Only try to be smart about /Volumes paths
-        guard path.hasPrefix("/Volumes/") else { return path }
-        
+        guard path.hasPrefix("/Volumes/") else { return .missing }
+
         // Example: /Volumes/Media/Backup -> components: ["", "Volumes", "Media", "Backup"]
         let components = path.components(separatedBy: "/")
-        guard components.count >= 3 else { return path }
-        
+        guard components.count >= 3 else { return .missing }
+
         let volumeName = components[2] // "Media"
         let relativePath = components.dropFirst(3).joined(separator: "/") // "Backup"
-        
-        // Remove trailing number if present from original volume name (e.g., "Media-1" -> "Media")
-        var baseVolumeName = volumeName
-        if let range = baseVolumeName.range(of: "-[0-9]+$", options: .regularExpression) {
-            baseVolumeName.removeSubrange(range)
+
+        // Remove trailing number if present (e.g., "Media-1" -> "Media")
+        func baseName(_ name: String) -> String {
+            var base = name
+            if let range = base.range(of: "-[0-9]+$", options: .regularExpression) {
+                base.removeSubrange(range)
+            }
+            return base
         }
-        
-        // Check /Volumes for variants
+        let baseVolumeName = baseName(volumeName)
+
         do {
             let volumes = try FileManager.default.contentsOfDirectory(atPath: "/Volumes")
-            
-            // Look for volume sharing the same base name
-            for candidate in volumes {
-                var candidateBaseName = candidate
-                if let range = candidateBaseName.range(of: "-[0-9]+$", options: .regularExpression) {
-                    candidateBaseName.removeSubrange(range)
-                }
-                
-                if candidateBaseName == baseVolumeName {
-                    let newVolumePath = "/Volumes/\(candidate)"
-                    let fullNewPath = relativePath.isEmpty ? newVolumePath : "\(newVolumePath)/\(relativePath)"
-                    
-                    if FileManager.default.fileExists(atPath: fullNewPath) {
-                        if path != fullNewPath {
-                            print("Smart Resolve: Remapped \(path) -> \(fullNewPath)")
-                        }
-                        return fullNewPath
+            let matching = volumes.filter { baseName($0) == baseVolumeName }
+
+            // No mounted volume matches at all: the drive is disconnected.
+            if matching.isEmpty {
+                return .waitingForDrive
+            }
+
+            // Look for the configured subfolder on a matching volume.
+            for candidate in matching {
+                let newVolumePath = "/Volumes/\(candidate)"
+                let fullNewPath = relativePath.isEmpty ? newVolumePath : "\(newVolumePath)/\(relativePath)"
+
+                if FileManager.default.fileExists(atPath: fullNewPath) {
+                    if path != fullNewPath {
+                        print("Smart Resolve: Remapped \(path) -> \(fullNewPath)")
                     }
+                    return .ready(fullNewPath)
                 }
             }
         } catch {
             print("Error listing /Volumes: \(error)")
         }
-        
-        return path
+
+        return .missing
+    }
+
+    private func resolveLocalPath(_ path: String) -> String {
+        switch resolveLocalPathDetailed(path) {
+        case .ready(let resolved): return resolved
+        case .waitingForDrive, .missing: return path
+        }
     }
     
     /// Parse percentage from rclone progress output

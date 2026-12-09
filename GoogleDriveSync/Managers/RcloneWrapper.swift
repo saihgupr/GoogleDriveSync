@@ -464,7 +464,9 @@ actor RcloneWrapper {
         dryRun: Bool = false,
         onProgress: (@Sendable (String) -> Void)? = nil
     ) async throws -> SyncResult {
-        var args = ["sync", source, destination, "--progress", "--stats-one-line"]
+        // --ignore-errors keeps locked files (e.g. held by another app) from
+        // failing the whole sync (#16); the remaining files still transfer.
+        var args = ["sync", source, destination, "--progress", "--stats-one-line", "--ignore-errors", "--retries", "3"]
         
         for pattern in ignoredPatterns {
             let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -499,7 +501,7 @@ actor RcloneWrapper {
                 error: nil
             )
         } else {
-            throw RcloneError.syncFailed(result.stderr)
+            throw RcloneError.syncFailed(Self.cleanErrorMessage(result.stderr))
         }
     }
     
@@ -540,7 +542,7 @@ actor RcloneWrapper {
                 error: nil
             )
         } else {
-            throw RcloneError.syncFailed(result.stderr)
+            throw RcloneError.syncFailed(Self.cleanErrorMessage(result.stderr))
         }
     }
     
@@ -616,7 +618,7 @@ actor RcloneWrapper {
                 throw RcloneError.bisyncNeedsResync(errorMessage)
             }
 
-            throw RcloneError.syncFailed(errorMessage)
+            throw RcloneError.syncFailed(Self.cleanErrorMessage(errorMessage))
         }
 
         let combinedOutput = result.stdout + "\n" + result.stderr
@@ -693,6 +695,17 @@ actor RcloneWrapper {
             .filter { !$0.isEmpty && !$0.hasPrefix("Config file") && !$0.hasPrefix("Make sure your Redirect URL") }
         var message = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         if message.isEmpty { message = "rclone exited with an error but printed nothing." }
+
+        // Surface the first permission error ahead of rclone's summary
+        // lines (#18). The summary ("not deleting files as there were IO
+        // errors") is what used to reach the UI, hiding which folder was
+        // actually inaccessible.
+        if let firstPermissionError = lines.first(where: { line in
+            let lower = line.lowercased()
+            return lower.contains("operation not permitted") || lower.contains("permission denied")
+        }), !message.hasPrefix(firstPermissionError) {
+            message = "\(firstPermissionError)\n\(message)"
+        }
         if message.count > 500 { message = String(message.prefix(500)) + "…" }
         
         let lower = message.lowercased()
@@ -706,6 +719,8 @@ actor RcloneWrapper {
             message += "\n\nHint: enable the Google Drive API for your project in the Google Cloud Console."
         } else if lower.contains("address already in use") {
             message += "\n\nHint: another rclone sign-in is still waiting on port 53682. Quit it (or run `pkill -f 'rclone authorize'`) and try again."
+        } else if lower.contains(".trashes") {
+            message += "\n\nHint: macOS protects .Trashes on external volumes, especially at a volume root. Add `.Trashes/**` to this folder's ignore patterns and sync again."
         }
         return message
     }

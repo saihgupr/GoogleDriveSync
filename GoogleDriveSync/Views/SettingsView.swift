@@ -294,6 +294,9 @@ struct FolderSettingsRow: View {
                     case .error:
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
+                    case .waitingForDrive:
+                        Image(systemName: "clock.circle")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .font(.system(size: 16))

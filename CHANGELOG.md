@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Locked files no longer fail a whole sync (#16)**: one-way sync now passes `--ignore-errors` and `--retries 3` to rclone, so a file locked by another app is skipped instead of aborting the folder.
+- **Disconnected drives show as waiting (#17)**: a folder on a volume that is not mounted is skipped and shown as "Waiting for drive". It does not count as a failed sync and sends no error notification. A mounted volume with a missing subfolder still reports a real error.
+- **Permission errors now surface first (#18)**: the first "operation not permitted" error is shown ahead of rclone's deletion summary, with a hint to exclude macOS-protected folders like `.Trashes/**` when syncing from a volume root.
+
 ## [1.2.0] - 2026-11-13
 
 ### Added
